@@ -216,26 +216,6 @@ class OFNGAApp:
         def H(t): return _lbl(inner, t, font=FONT_H, color=ACCENT)
         def S(): _sep(inner).pack(fill="x", padx=6, pady=3)
 
-        # TARGET OFN — 4 parametry trapezu
-        H("▶  TARGET OFN  (trapezoid)").pack(**P); S()
-        _lbl(inner, "pyofn.trapezoidal(a, b, c, d)", color=MUTED, font=("Consolas",8)).pack(anchor="w", padx=8, pady=(0,2))
-
-        # Podgląd mini wykresiku targetu
-        self._tgt_preview_frame = tk.Frame(inner, bg=PANEL, height=80)
-        self._tgt_preview_frame.pack(fill="x", padx=8, pady=(0,4))
-        self._tgt_preview_frame.pack_propagate(False)
-        self._build_target_preview(self._tgt_preview_frame)
-
-        self.s_ta = LabeledSlider(inner, "a  (lewy nośnik)",   0, 10, 2.0, cb=self._on_target_slide); self.s_ta.pack(**P)
-        self.s_tb = LabeledSlider(inner, "b  (plateau lewy)",  0, 10, 4.0, cb=self._on_target_slide); self.s_tb.pack(**P)
-        self.s_tc = LabeledSlider(inner, "c  (plateau prawy)", 0, 10, 6.0, cb=self._on_target_slide); self.s_tc.pack(**P)
-        self.s_td = LabeledSlider(inner, "d  (prawy nośnik)",  0, 10, 8.0, cb=self._on_target_slide); self.s_td.pack(**P)
-
-        tk.Button(inner, text="↯  Zastosuj nowy cel",
-                  bg=ACCENT, fg=DARK, font=("Segoe UI",9,"bold"),
-                  relief="flat", cursor="hand2",
-                  command=self._apply_target).pack(padx=8, pady=(2,6), fill="x")
-
         S(); H("▶  CHROMOSOM").pack(**P)
         self.s_genes = LabeledSlider(inner, "Liczba genów",  2, 50, 10, fmt="{:.0f}"); self.s_genes.pack(**P)
         self.s_blo   = LabeledSlider(inner, "Zakres min", -10,  0,  0, fmt="{:.1f}"); self.s_blo.pack(**P)
@@ -254,6 +234,25 @@ class OFNGAApp:
 
         S(); H("▶  WYŚWIETLANIE").pack(**P)
         self.s_refresh = LabeledSlider(inner, "Odśwież co N gen.", 1, 50, 5, fmt="{:.0f}"); self.s_refresh.pack(**P)
+
+        # TARGET OFN — 4 parametry trapezu (na dole panelu)
+        S(); H("▶  TARGET OFN  (trapezoid)").pack(**P); S()
+        _lbl(inner, "pyofn.trapezoidal(a, b, c, d)", color=MUTED, font=("Consolas",8)).pack(anchor="w", padx=8, pady=(0,2))
+
+        self._tgt_preview_frame = tk.Frame(inner, bg=PANEL, height=80)
+        self._tgt_preview_frame.pack(fill="x", padx=8, pady=(0,4))
+        self._tgt_preview_frame.pack_propagate(False)
+        self._build_target_preview(self._tgt_preview_frame)
+
+        self.s_ta = LabeledSlider(inner, "a  (lewy nośnik)",   0, 10, 2.0, cb=self._on_target_slide); self.s_ta.pack(**P)
+        self.s_tb = LabeledSlider(inner, "b  (plateau lewy)",  0, 10, 4.0, cb=self._on_target_slide); self.s_tb.pack(**P)
+        self.s_tc = LabeledSlider(inner, "c  (plateau prawy)", 0, 10, 6.0, cb=self._on_target_slide); self.s_tc.pack(**P)
+        self.s_td = LabeledSlider(inner, "d  (prawy nośnik)",  0, 10, 8.0, cb=self._on_target_slide); self.s_td.pack(**P)
+
+        tk.Button(inner, text="↯  Zastosuj nowy cel",
+                  bg=ACCENT, fg=DARK, font=("Segoe UI",9,"bold"),
+                  relief="flat", cursor="hand2",
+                  command=self._apply_target).pack(padx=8, pady=(2,6), fill="x")
 
         S()
         self._btn_run = tk.Button(inner, text="▶  START", bg=GREEN, fg=DARK,
