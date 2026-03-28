@@ -21,7 +21,7 @@ from matplotlib.colors import LinearSegmentedColormap
 from pyofn import trapezoidal, OFN
 from pyofn.viz import _COLORS as PYOFN_COLORS   # paleta z pyofn
 
-from ga_core import OFNGeneticAlgorithm, GAConfig, GAStats
+from ga_core import OFNGeneticAlgorithm, GAConfig, GAStats, fitness_batch, ofn_to_params
 
 # ── paleta UI ────────────────────────────────────────────────────────────────
 DARK   = "#0d1117"; PANEL  = "#161b22"; BORDER = "#30363d"
@@ -550,12 +550,12 @@ class OFNGAApp:
 
     def _draw_comparison(self, s: GAStats):
         """
-        Porównuje target OFN (pyofn.OFN) z uśrednionymi genami najlepszego.
+        Porównuje target OFN (pyofn.OFN) z najlepszym genem z najlepszego osobnika.
         Oba kształty rysowane przez _draw_single_ofn() → dane z pyofn.OFN.
         """
         ax = self._ax_cmp; ax.cla()
         _ax_defaults(ax)
-        ax.set_title("Cel  vs  Najlepszy (śr. genów)", color=TEXT, fontsize=9, pad=4)
+        ax.set_title("Cel  vs  Najlepszy gen (z najlepszego osobnika)", color=TEXT, fontsize=9, pad=4)
 
         if not self.ga: return
 
@@ -563,13 +563,22 @@ class OFNGAApp:
         tgt_ofn = self.ga.target_ofn
         _draw_single_ofn(ax, tgt_ofn, ACCENT, alpha_fill=0.18, lw=2.2, ls_down="--")
 
-        # NAJLEPSZY — średnia parametrów genów → nowy pyofn.OFN
+        # NAJLEPSZY — wybieramy gen (a,b,c,d), który ma najmniejszy dystans do targetu
         if s.best_individual is not None and s.best_individual.size > 0:
-            avg = s.best_individual.mean(axis=0)    # (4,) — średnia a,b,c,d po genach
-            avg_sorted = np.sort(avg)               # gwarantuje a≤b≤c≤d
             try:
-                best_ofn = trapezoidal(*avg_sorted.tolist(), n=200)
+                genes = s.best_individual                       # (G,4)
+                # Fitness per-gen (analitycznie, jak w ga_core.fitness_batch)
+                pop = genes[:, None, :]                          # (G,1,4)
+                tgt_params = ofn_to_params(tgt_ofn)              # (4,)
+                tgt = tgt_params[None, :]                        # (1,4)
+                dists = fitness_batch(pop, tgt)                  # (G,)
+                best_g = int(np.argmin(dists))
+
+                best_params = genes[best_g]
+                best_ofn = trapezoidal(*best_params.tolist(), n=200)
                 _draw_single_ofn(ax, best_ofn, GREEN, alpha_fill=0.12, lw=1.8, ls_down=":")
+                ax.set_xlabel(f"Najlepszy gen index: {best_g}  |  dist: {float(dists[best_g]):.5f}",
+                              color=MUTED, fontsize=7)
             except Exception:
                 pass
 
@@ -577,7 +586,7 @@ class OFNGAApp:
         from matplotlib.patches import Patch
         ax.legend(handles=[
             Patch(color=ACCENT, label="Cel (target)"),
-            Patch(color=GREEN,  label="Najlepszy (śr. genów)"),
+            Patch(color=GREEN,  label="Najlepszy gen"),
         ], facecolor=PANEL, edgecolor=BORDER, labelcolor=TEXT, fontsize=8)
 
     # ── heatmapa ewolucji ───────────────────────────────────────────────────
