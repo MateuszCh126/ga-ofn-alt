@@ -18,10 +18,17 @@ from matplotlib.figure import Figure
 from matplotlib.colors import LinearSegmentedColormap
 
 # ── pyofn — oficjalna biblioteka OFN ────────────────────────────────────────
-from pyofn import trapezoidal, OFN
+from pyofn import trapezoidal, trapezoidal_left, OFN
 from pyofn.viz import _COLORS as PYOFN_COLORS   # paleta z pyofn
 
-from ga_core import OFNGeneticAlgorithm, GAConfig, GAStats, fitness_batch, ofn_to_params
+from ga_core import (
+    OFNGeneticAlgorithm,
+    GAConfig,
+    GAStats,
+    fitness_batch,
+    ofn_to_params,
+    params_to_ofn,
+)
 
 # ── paleta UI ────────────────────────────────────────────────────────────────
 DARK   = "#0d1117"; PANEL  = "#161b22"; BORDER = "#30363d"
@@ -56,13 +63,30 @@ def _sep(parent): return tk.Frame(parent, bg=BORDER, height=1)
 class LabeledSlider(tk.Frame):
     def __init__(self, parent, label, from_, to, default, fmt="{:.2f}", cb=None, **kw):
         super().__init__(parent, bg=PANEL, **kw)
-        self._fmt = fmt; self._cb = cb
+        self._fmt = fmt
+        self._cb = cb
+        self._min = float(from_)
+        self._max = float(to)
+        self._internal_update = False
         row = tk.Frame(self, bg=PANEL); row.pack(fill="x")
         tk.Label(row, text=label, bg=PANEL, fg=TEXT,
                  font=FONT_UI, anchor="w").pack(side="left")
-        self._v = tk.Label(row, text=fmt.format(default),
-                           bg=PANEL, fg=ACCENT, font=FONT_MONO, width=7, anchor="e")
-        self._v.pack(side="right")
+        self._entry_var = tk.StringVar(value=fmt.format(default))
+        self._entry = tk.Entry(
+            row,
+            textvariable=self._entry_var,
+            bg=DARK,
+            fg=ACCENT,
+            insertbackground=ACCENT,
+            relief="flat",
+            justify="right",
+            font=FONT_MONO,
+            width=8,
+        )
+        self._entry.pack(side="right")
+        self._entry.bind("<Return>", self._apply_entry)
+        self._entry.bind("<KP_Enter>", self._apply_entry)
+        self._entry.bind("<FocusOut>", self._apply_entry)
         self.var = tk.DoubleVar(value=default)
         ttk.Scale(self, from_=from_, to=to, variable=self.var,
                   orient="horizontal", command=self._chg).pack(fill="x", padx=2)
@@ -71,11 +95,35 @@ class LabeledSlider(tk.Frame):
         tk.Label(r2, text=str(to),   bg=PANEL, fg=MUTED, font=("Consolas",7)).pack(side="right")
 
     def _chg(self, *_):
-        self._v.config(text=self._fmt.format(self.var.get()))
-        if self._cb: self._cb(self.var.get())
+        if self._internal_update:
+            return
+        value = float(self.var.get())
+        self._entry_var.set(self._fmt.format(value))
+        if self._cb:
+            self._cb(value)
+
+    def _apply_entry(self, _=None):
+        raw = self._entry_var.get().strip().replace(",", ".")
+        try:
+            value = float(raw)
+        except ValueError:
+            self._entry_var.set(self._fmt.format(self.var.get()))
+            return
+        value = max(self._min, min(self._max, value))
+        self._internal_update = True
+        self.var.set(value)
+        self._entry_var.set(self._fmt.format(value))
+        self._internal_update = False
+        if self._cb:
+            self._cb(value)
 
     def get(self): return self.var.get()
-    def set(self, v): self.var.set(v); self._v.config(text=self._fmt.format(v))
+    def set(self, v):
+        value = max(self._min, min(self._max, float(v)))
+        self._internal_update = True
+        self.var.set(value)
+        self._entry_var.set(self._fmt.format(value))
+        self._internal_update = False
 
 
 class StatusBar(tk.Frame):
@@ -119,6 +167,16 @@ def _ax_defaults(ax):
 
 # ── główna aplikacja ─────────────────────────────────────────────────────────
 
+def _dir_label(direction: float) -> str:
+    return "->" if direction >= 0 else "<-"
+
+
+def _make_trapezoid_ofn(a: float, b: float, c: float, d: float, direction: int, n: int) -> OFN:
+    if direction >= 0:
+        return trapezoidal(a, b, c, d, n=n)
+    return trapezoidal_left(a, b, c, d, n=n)
+
+
 class OFNGAApp:
     def __init__(self, root: tk.Tk):
         self.root = root
@@ -135,6 +193,8 @@ class OFNGAApp:
         self._last_stats: Optional[GAStats] = None
         self._n_gen_total = 0
         self._refresh_every = 5
+        self._worker_finished = False
+        self._worker_completed = False
 
         # heatmapa
         self._evo_matrix: Optional[np.ndarray] = None
@@ -152,6 +212,7 @@ class OFNGAApp:
         sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
         self.root.geometry(f"{W}x{H}+{(sw-W)//2}+{(sh-H)//2}")
         self.root.resizable(True, True); self.root.minsize(1050, 720)
+        self.root.protocol("WM_DELETE_WINDOW", self._on_exit)
 
     def _setup_style(self):
         s = ttk.Style(self.root); s.theme_use("clam")
@@ -165,9 +226,14 @@ class OFNGAApp:
         hdr = tk.Frame(self.root, bg=DARK, pady=6); hdr.pack(fill="x")
         tk.Label(hdr, text="⬡  OFN GA Explorer — Trapezoidalne Skierowane Liczby Rozmyte",
                  bg=DARK, fg=ACCENT, font=("Segoe UI",12,"bold")).pack(side="left", padx=14)
+        tk.Button(
+            hdr, text="X", bg=RED, fg="white", activebackground=RED, activeforeground="white",
+            relief="flat", cursor="hand2", font=("Segoe UI", 9, "bold"),
+            width=3, command=self._on_exit
+        ).pack(side="right", padx=(0, 10))
         self._gen_lbl = tk.Label(hdr, text="GEN  0 / 0",
-                                  bg=DARK, fg=MUTED, font=FONT_MONO)
-        self._gen_lbl.pack(side="right", padx=14)
+                                   bg=DARK, fg=MUTED, font=FONT_MONO)
+        self._gen_lbl.pack(side="right", padx=(0, 12))
         tk.Frame(self.root, bg=BORDER, height=1).pack(fill="x")
 
         main = tk.Frame(self.root, bg=DARK); main.pack(fill="both", expand=True)
@@ -217,7 +283,7 @@ class OFNGAApp:
         def S(): _sep(inner).pack(fill="x", padx=6, pady=3)
 
         S(); H("▶  CHROMOSOM").pack(**P)
-        self.s_genes = LabeledSlider(inner, "Liczba genów",  2, 50, 10, fmt="{:.0f}"); self.s_genes.pack(**P)
+        self.s_genes = LabeledSlider(inner, "Liczba genów",  1, 50, 10, fmt="{:.0f}"); self.s_genes.pack(**P)
         self.s_blo   = LabeledSlider(inner, "Zakres min", -10,  0,  0, fmt="{:.1f}"); self.s_blo.pack(**P)
         self.s_bhi   = LabeledSlider(inner, "Zakres max",   0, 20, 10, fmt="{:.1f}"); self.s_bhi.pack(**P)
 
@@ -235,9 +301,39 @@ class OFNGAApp:
         S(); H("▶  WYŚWIETLANIE").pack(**P)
         self.s_refresh = LabeledSlider(inner, "Odśwież co N gen.", 1, 50, 5, fmt="{:.0f}"); self.s_refresh.pack(**P)
 
-        # TARGET OFN — 4 parametry trapezu (na dole panelu)
+        # TARGET OFN — 4 parametry trapezu + kierunek
         S(); H("▶  TARGET OFN  (trapezoid)").pack(**P); S()
-        _lbl(inner, "pyofn.trapezoidal(a, b, c, d)", color=MUTED, font=("Consolas",8)).pack(anchor="w", padx=8, pady=(0,2))
+        _lbl(
+            inner,
+            "pyofn.trapezoidal(a,b,c,d) / pyofn.trapezoidal_left(a,b,c,d)",
+            color=MUTED,
+            font=("Consolas", 8),
+        ).pack(anchor="w", padx=8, pady=(0, 2))
+
+        dir_row = tk.Frame(inner, bg=PANEL)
+        dir_row.pack(fill="x", padx=8, pady=(0, 4))
+        _lbl(dir_row, "Kierunek:", color=MUTED, font=("Consolas", 8)).pack(side="left")
+        self._target_dir = tk.IntVar(value=1)
+        rb_kw = dict(
+            bg=PANEL,
+            fg=TEXT,
+            selectcolor=DARK,
+            activebackground=PANEL,
+            activeforeground=TEXT,
+            font=("Consolas", 8),
+            indicatoron=False,
+            relief="flat",
+            padx=6,
+            pady=1,
+        )
+        tk.Radiobutton(
+            dir_row, text="->", variable=self._target_dir, value=1,
+            command=self._on_target_slide, **rb_kw
+        ).pack(side="left", padx=(6, 2))
+        tk.Radiobutton(
+            dir_row, text="<-", variable=self._target_dir, value=-1,
+            command=self._on_target_slide, **rb_kw
+        ).pack(side="left", padx=2)
 
         self._tgt_preview_frame = tk.Frame(inner, bg=PANEL, height=80)
         self._tgt_preview_frame.pack(fill="x", padx=8, pady=(0,4))
@@ -283,6 +379,9 @@ class OFNGAApp:
         self._tgt_prev_canvas.get_tk_widget().pack(fill="both", expand=True)
         self._redraw_target_preview()
 
+    def _target_direction(self) -> int:
+        return 1 if int(self._target_dir.get()) >= 0 else -1
+
     def _redraw_target_preview(self):
         """Odświeża mini podgląd targetu przy zmianie suwaków."""
         ax = self._tgt_prev_ax; ax.cla()
@@ -293,9 +392,11 @@ class OFNGAApp:
         try:
             v = sorted([self.s_ta.get(), self.s_tb.get(),
                         self.s_tc.get(), self.s_td.get()])
-            ofn = trapezoidal(*v, n=128)
+            direction = self._target_direction()
+            ofn = _make_trapezoid_ofn(*v, direction=direction, n=128)
             _draw_single_ofn(ax, ofn, ACCENT, alpha_fill=0.2, lw=1.2)
-            ax.set_title(f"a={v[0]:.1f}  b={v[1]:.1f}  c={v[2]:.1f}  d={v[3]:.1f}",
+            ax.set_title(
+                         f"a={v[0]:.1f}  b={v[1]:.1f}  c={v[2]:.1f}  d={v[3]:.1f}  dir={_dir_label(direction)}",
                          color=MUTED, fontsize=6, pad=1)
         except Exception:
             pass
@@ -329,7 +430,7 @@ class OFNGAApp:
             ax.tick_params(colors=MUTED, labelsize=7)
 
         self._ax_heat.set_title(
-            "Ewolucja populacji  ·  🟢 bliski celu  ──  🔴 daleki  ·  kliknij/przeciągnij",
+            "Ewolucja populacji  ·  zielony = bliski celu  ──  czerwony = daleki  ·  kliknij/przeciągnij",
             color=TEXT, fontsize=8, pad=3)
         self._ax_heat.set_xlabel("Generacja", color=MUTED, fontsize=7)
         self._ax_heat.set_ylabel("Rank osobnika", color=MUTED, fontsize=7)
@@ -409,7 +510,7 @@ class OFNGAApp:
         v = sorted([self.s_ta.get(), self.s_tb.get(),
                     self.s_tc.get(), self.s_td.get()])
         return GAConfig(
-            n_genes        = max(2, int(self.s_genes.get())),
+            n_genes        = max(1, int(self.s_genes.get())),
             pop_size       = max(10, int(self.s_pop.get())),
             n_generations  = max(10, int(self.s_gen.get())),
             mutation_rate  = float(self.s_mut.get()),
@@ -419,6 +520,7 @@ class OFNGAApp:
             elitism_n      = max(0, int(self.s_elite.get())),
             gene_bounds    = (lo, hi),
             target_a=v[0], target_b=v[1], target_c=v[2], target_d=v[3],
+            target_direction=self._target_direction(),
         )
 
     def _on_start(self):
@@ -434,6 +536,8 @@ class OFNGAApp:
         self._evo_matrix = None; self._evo_fit_max = 1.; self._evo_cursor = 0
         self._evo_sl.config(to=1); self._evo_sv.set(0)
         self._running = True
+        self._worker_finished = False
+        self._worker_completed = False
         self._btn_run.config(state="disabled"); self._btn_stop.config(state="normal")
         self._sb.upd("state", "▶ Działa...", GREEN)
         self._gen_lbl.config(text=f"GEN  0 / {cfg.n_generations}")
@@ -442,6 +546,7 @@ class OFNGAApp:
 
     def _on_stop(self):
         self._running = False
+        self._worker_completed = False
         if self.ga: self.ga.stop()
         self._sb.upd("state", "⏹ Zatrzymany", RED)
         self._btn_run.config(state="normal"); self._btn_stop.config(state="disabled")
@@ -455,18 +560,30 @@ class OFNGAApp:
         self._gen_lbl.config(text="GEN  0 / 0")
         self._evo_info.config(text="gen: —  |  best: —  |  mean: —")
 
+    def _on_exit(self):
+        self._running = False
+        if self.ga:
+            self.ga.stop()
+        try:
+            self.root.destroy()
+        except Exception:
+            pass
+
     def _apply_target(self):
         if self.ga:
             v = sorted([self.s_ta.get(), self.s_tb.get(),
                         self.s_tc.get(), self.s_td.get()])
-            self.ga.update_target(*v)
+            self.ga.update_target(*v, direction=self._target_direction())
 
     def _worker(self):
         if not self.ga: return
         self.ga.initialize()
         cfg = self.ga.cfg; times = []
+        completed = True
         for gen in range(1, cfg.n_generations+1):
-            if not self._running: break
+            if not self._running:
+                completed = False
+                break
             t0 = time.perf_counter()
             stats = self.ga.step()
             times.append(time.perf_counter()-t0)
@@ -475,7 +592,8 @@ class OFNGAApp:
                 try: self._queue.put_nowait(stats)
                 except queue.Full: pass
         self._running = False
-        self.root.after(0, self._on_done)
+        self._worker_completed = completed
+        self._worker_finished = True
 
     def _on_done(self):
         self._btn_run.config(state="normal"); self._btn_stop.config(state="disabled")
@@ -488,6 +606,13 @@ class OFNGAApp:
             try: s = self._queue.get_nowait(); updated = True; self._last_stats = s
             except queue.Empty: break
         if updated: self._update_display(self._last_stats)
+        if self._worker_finished:
+            self._worker_finished = False
+            if self._worker_completed:
+                self._on_done()
+            else:
+                self._btn_run.config(state="normal")
+                self._btn_stop.config(state="disabled")
         self.root.after(40, self._poll)
 
     # ── render ──────────────────────────────────────────────────────────────
@@ -525,7 +650,7 @@ class OFNGAApp:
     def _draw_best_genes(self, s: GAStats):
         """
         Rysuje geny najlepszego osobnika jako pyofn.OFN (trapezoidalne).
-        Każdy gen → pyofn.trapezoidal(a,b,c,d) → _draw_single_ofn().
+        Każdy gen [a,b,c,d,dir] → pyofn.OFN → _draw_single_ofn().
         """
         ax = self._ax_best; ax.cla()
         _ax_defaults(ax)
@@ -544,8 +669,12 @@ class OFNGAApp:
         # Legenda z info o parametrach pierwszego genu
         if ofns:
             p = s.best_individual[0]
-            ax.set_xlabel(f"x  (gen[0]: a={p[0]:.2f} b={p[1]:.2f} c={p[2]:.2f} d={p[3]:.2f})",
-                          color=MUTED, fontsize=7)
+            direction = float(p[4]) if len(p) >= 5 else 1.0
+            ax.set_xlabel(
+                f"x  (gen[0]: a={p[0]:.2f} b={p[1]:.2f} c={p[2]:.2f} d={p[3]:.2f} dir={_dir_label(direction)})",
+                color=MUTED,
+                fontsize=7,
+            )
 
     def _draw_comparison(self, s: GAStats):
         """
@@ -562,22 +691,26 @@ class OFNGAApp:
         tgt_ofn = self.ga.target_ofn
         _draw_single_ofn(ax, tgt_ofn, ACCENT, alpha_fill=0.18, lw=2.2, ls_down="--")
 
-        # NAJLEPSZY — wybieramy gen (a,b,c,d), który ma najmniejszy dystans do targetu
+        # NAJLEPSZY — wybieramy gen, który ma najmniejszy dystans do targetu
         if s.best_individual is not None and s.best_individual.size > 0:
             try:
-                genes = s.best_individual                       # (G,4)
+                genes = s.best_individual                       # (G,5) lub (G,4)
                 # Fitness per-gen (analitycznie, jak w ga_core.fitness_batch)
-                pop = genes[:, None, :]                          # (G,1,4)
-                tgt_params = ofn_to_params(tgt_ofn)              # (4,)
-                tgt = tgt_params[None, :]                        # (1,4)
+                pop = genes[:, None, :]                          # (G,1,D)
+                tgt_params = ofn_to_params(tgt_ofn)              # (5,)
+                tgt = tgt_params[None, :]                        # (1,5)
                 dists = fitness_batch(pop, tgt)                  # (G,)
                 best_g = int(np.argmin(dists))
 
                 best_params = genes[best_g]
-                best_ofn = trapezoidal(*best_params.tolist(), n=200)
+                best_ofn = params_to_ofn(best_params, n=200)
+                best_dir = float(best_params[4]) if len(best_params) >= 5 else 1.0
                 _draw_single_ofn(ax, best_ofn, GREEN, alpha_fill=0.12, lw=1.8, ls_down=":")
-                ax.set_xlabel(f"Najlepszy gen index: {best_g}  |  dist: {float(dists[best_g]):.5f}",
-                              color=MUTED, fontsize=7)
+                ax.set_xlabel(
+                    f"Najlepszy gen index: {best_g}  |  dist: {float(dists[best_g]):.5f}  |  dir: {_dir_label(best_dir)}",
+                    color=MUTED,
+                    fontsize=7,
+                )
             except Exception:
                 pass
 

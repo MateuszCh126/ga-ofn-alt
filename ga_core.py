@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Optional, List
 
 # Importujemy pyofn — używamy go do tworzenia OFN i eksportu wyników
-from pyofn import trapezoidal, OFN
+from pyofn import trapezoidal, trapezoidal_left, OFN
 
 
 # ---------------------------------------------------------------------------
@@ -74,69 +74,139 @@ def _integral_abs_linear(alpha: np.ndarray, beta: np.ndarray) -> np.ndarray:
 # Fitness: wektoryzowana analityczna odległość Hamminga (trapez OFN)
 # ---------------------------------------------------------------------------
 
+def _split_gene_tensor(genes: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Rozdziela tensor genów na:
+      - params (..., 4) = [a,b,c,d] (zawsze sortowane)
+      - direction (...) = {-1,+1}
+
+    Wsteczna kompatybilność:
+      * (...,4)  => direction = +1
+      * (...,5+) => 5 kolumna traktowana jako direction
+    """
+    if genes.shape[-1] < 4:
+        raise ValueError("Tensor genów musi mieć co najmniej 4 kolumny.")
+
+    params = genes[..., :4]
+    if genes.shape[-1] >= 5:
+        direction = np.where(genes[..., 4] >= 0.0, 1.0, -1.0)
+    else:
+        direction = np.ones(genes.shape[:-1], dtype=np.float64)
+    return params, direction
+
+
+def _params_dir_to_arms(
+    params: np.ndarray,
+    direction: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """
+    Zamienia [a,b,c,d] + direction na końce ramion:
+      up0 = x_up(y=0), up1 = x_up(y=1), down0 = x_down(y=0), down1 = x_down(y=1)
+
+    direction = +1 (→):
+      up:   a -> b
+      down: d -> c
+
+    direction = -1 (←):
+      up:   d -> c
+      down: a -> b
+    """
+    a, b, c, d = (params[..., i] for i in range(4))
+    dir_pos = direction > 0
+
+    up0 = np.where(dir_pos, a, d)
+    up1 = np.where(dir_pos, b, c)
+    dn0 = np.where(dir_pos, d, a)
+    dn1 = np.where(dir_pos, c, b)
+    return up0, up1, dn0, dn1
+
+
 def fitness_batch(population: np.ndarray, target: np.ndarray) -> np.ndarray:
     """
     Oblicza fitness całej populacji jedną operacją numpy.
 
     Parameters
     ----------
-    population : (P, G, 4)  — P osobników, G genów, params [a,b,c,d]
-    target     : (G, 4)     — cel: parametry trapezu dla każdego genu
+    population : (P, G, 5) lub (P, G, 4)
+        P osobników, G genów, params [a,b,c,d,dir]
+    target     : (G, 5) lub (G, 4)
+        cel: parametry trapezu dla każdego genu
 
     Returns
     -------
     fitness : (P,)  — średnia odległość Hamminga po genach (↓ = lepiej)
     """
-    t  = target[np.newaxis]                              # (1, G, 4)
-    aP, bP, cP, dP = (population[..., i] for i in range(4))
-    aT, bT, cT, dT = (t[..., i] for i in range(4))
+    t = target[np.newaxis]  # (1, G, D)
 
-    # Ramię wznoszące: x_up(y) = a + y*(b-a)
-    beta_up  = aP - aT                                   # (P, G)
-    alpha_up = (bP - aP) - (bT - aT)                    # (P, G)
+    p_params, p_dir = _split_gene_tensor(population)
+    t_params, t_dir = _split_gene_tensor(t)
 
-    # Ramię opadające: x_down(y) = d - y*(d-c)
-    beta_dn  = dP - dT                                   # (P, G)
-    alpha_dn = -(dP - cP) + (dT - cT)                   # (P, G)
+    up0_p, up1_p, dn0_p, dn1_p = _params_dir_to_arms(p_params, p_dir)
+    up0_t, up1_t, dn0_t, dn1_t = _params_dir_to_arms(t_params, t_dir)
 
-    d_up = _integral_abs_linear(alpha_up, beta_up)       # (P, G)
-    d_dn = _integral_abs_linear(alpha_dn, beta_dn)       # (P, G)
+    # Delta_up(y)   = (up0_p-up0_t) + y * ((up1_p-up0_p) - (up1_t-up0_t))
+    # Delta_down(y) = (dn0_p-dn0_t) + y * ((dn1_p-dn0_p) - (dn1_t-dn0_t))
+    beta_up = up0_p - up0_t
+    alpha_up = (up1_p - up0_p) - (up1_t - up0_t)
 
-    return 0.5 * (d_up + d_dn).mean(axis=1)             # (P,)
+    beta_dn = dn0_p - dn0_t
+    alpha_dn = (dn1_p - dn0_p) - (dn1_t - dn0_t)
+
+    d_up = _integral_abs_linear(alpha_up, beta_up)
+    d_dn = _integral_abs_linear(alpha_dn, beta_dn)
+
+    return 0.5 * (d_up + d_dn).mean(axis=1)
 
 
 # ---------------------------------------------------------------------------
-# Konwersja: pyofn.OFN ↔ parametry trapezu (a,b,c,d)
+# Konwersja: pyofn.OFN ↔ parametry trapezu (a,b,c,d,dir)
 # ---------------------------------------------------------------------------
 
 def ofn_to_params(ofn: OFN) -> np.ndarray:
     """
-    Wyciąga parametry trapezu (a,b,c,d) z obiektu pyofn.OFN.
+    Wyciąga parametry trapezu [a,b,c,d,dir] z obiektu pyofn.OFN.
     Zakłada liniowe ramiona (trapezoidal / triangular).
-
-      a = x_up(y=0),  b = x_up(y=1)
-      c = x_down(y=1), d = x_down(y=0)
     """
-    a = float(ofn.up[0])
-    b = float(ofn.up[-1])
-    c = float(ofn.down[-1])
-    d = float(ofn.down[0])
-    return np.array(sorted([a, b, c, d]), dtype=np.float64)
+    up0 = float(ofn.up[0])
+    up1 = float(ofn.up[-1])
+    dn1 = float(ofn.down[-1])
+    dn0 = float(ofn.down[0])
+    a, b, c, d = sorted([up0, up1, dn1, dn0])
+    direction = float(ofn.direction) if ofn.direction != 0 else 1.0
+    return np.array([a, b, c, d, direction], dtype=np.float64)
+
+
+def _build_trapezoid_ofn(
+    a: float,
+    b: float,
+    c: float,
+    d: float,
+    direction: float,
+    n: int,
+) -> OFN:
+    if direction >= 0:
+        return trapezoidal(float(a), float(b), float(c), float(d), n=n)
+    return trapezoidal_left(float(a), float(b), float(c), float(d), n=n)
 
 
 def params_to_ofn(params: np.ndarray, n: int = 512) -> OFN:
     """
-    Tworzy pyofn.OFN (trapezoidal) z tablicy (4,) = [a,b,c,d].
-    Korzysta z pyofn.trapezoidal — oficjalna fabryka biblioteki.
+    Tworzy pyofn.OFN z tablicy:
+      - (4,) = [a,b,c,d]      (domyślnie kierunek →)
+      - (5,) = [a,b,c,d,dir]  (dir < 0 => ←, wpp →)
     """
-    a, b, c, d = params
-    return trapezoidal(float(a), float(b), float(c), float(d), n=n)
+    arr = np.asarray(params, dtype=np.float64).reshape(-1)
+    if arr.size < 4:
+        raise ValueError("Oczekiwano co najmniej 4 parametrów [a,b,c,d].")
+    a, b, c, d = sorted(arr[:4].tolist())
+    direction = float(arr[4]) if arr.size >= 5 else 1.0
+    return _build_trapezoid_ofn(a, b, c, d, direction, n=n)
 
 
 def individual_to_ofns(individual: np.ndarray, n: int = 256) -> List[OFN]:
     """
-    Konwertuje chromosom (n_genes, 4) → listę n_genes obiektów pyofn.OFN.
-    Używane do wizualizacji wyników w app.py przez pyofn.viz.
+    Konwertuje chromosom (n_genes, 5) / (n_genes, 4)
+    na listę obiektów pyofn.OFN.
     """
     return [params_to_ofn(row, n) for row in individual]
 
@@ -179,15 +249,27 @@ def mutate_gaussian(population: np.ndarray, rate: float, sigma: float,
                     bounds: tuple[float, float],
                     rng: np.random.Generator) -> np.ndarray:
     """
-    Gaussowska mutacja. Sortowanie wzdłuż osi parametrów gwarantuje a≤b≤c≤d.
+    Mutacja dla reprezentacji [a,b,c,d,dir].
+    - [a,b,c,d] mutowane gaussowsko, potem sortowane (a<=b<=c<=d)
+    - dir mutowane przez flip znaku z prawdopodobieństwem `rate`
     """
-    P, G, D = population.shape
-    mask    = rng.random((P, G, D)) < rate
-    noise   = rng.normal(0.0, sigma, (P, G, D))
-    mutated = np.where(mask, population + noise, population)
-    mutated = np.clip(mutated, bounds[0], bounds[1])
-    mutated.sort(axis=-1)   # wymusza a ≤ b ≤ c ≤ d — bez alokacji
-    return mutated
+    if population.shape[-1] < 4:
+        raise ValueError("Mutacja wymaga co najmniej 4 parametrów [a,b,c,d].")
+
+    params = population[..., :4].copy()
+    mask = rng.random(params.shape) < rate
+    noise = rng.normal(0.0, sigma, params.shape)
+    params = np.where(mask, params + noise, params)
+    params = np.clip(params, bounds[0], bounds[1])
+    params.sort(axis=-1)
+
+    if population.shape[-1] == 4:
+        return params
+
+    direction = np.where(population[..., 4:5] >= 0.0, 1.0, -1.0)
+    flip = rng.random(direction.shape) < rate
+    direction = np.where(flip, -direction, direction)
+    return np.concatenate([params, direction], axis=-1)
 
 
 # ---------------------------------------------------------------------------
@@ -210,6 +292,7 @@ class GAConfig:
     target_b: float        = 4.0
     target_c: float        = 6.0
     target_d: float        = 8.0
+    target_direction: int  = 1
     seed: Optional[int]    = None
 
 
@@ -252,22 +335,37 @@ class OFNGeneticAlgorithm:
 
     def _build_target(self):
         """
-        Buduje tensor targetu (G, 4) korzystając z pyofn.trapezoidal.
+        Buduje tensor targetu (G, 5) z kierunkiem.
         Parametry są wyciągane z ramion OFN — zapewnia spójność z biblioteką.
         """
         cfg = self.cfg
+        direction = 1 if cfg.target_direction >= 0 else -1
         # Tworzymy pyofn.OFN żeby uzyskać oficjalną reprezentację
-        self.target_ofn = trapezoidal(
-            cfg.target_a, cfg.target_b, cfg.target_c, cfg.target_d
+        self.target_ofn = _build_trapezoid_ofn(
+            cfg.target_a,
+            cfg.target_b,
+            cfg.target_c,
+            cfg.target_d,
+            direction=direction,
+            n=512,
         )
-        params = ofn_to_params(self.target_ofn)             # (4,) posortowane
-        self.target = np.tile(params, (cfg.n_genes, 1))     # (G, 4)
+        params = ofn_to_params(self.target_ofn)             # (5,) [a,b,c,d,dir]
+        self.target = np.tile(params, (cfg.n_genes, 1))     # (G, 5)
 
-    def update_target(self, a: float, b: float, c: float, d: float):
+    def update_target(
+        self,
+        a: float,
+        b: float,
+        c: float,
+        d: float,
+        direction: Optional[int] = None,
+    ):
         """Hot-swap celu bez restartowania populacji."""
         v = sorted([a, b, c, d])
         self.cfg.target_a, self.cfg.target_b = v[0], v[1]
         self.cfg.target_c, self.cfg.target_d = v[2], v[3]
+        if direction is not None:
+            self.cfg.target_direction = 1 if direction >= 0 else -1
         self._build_target()
 
     def initialize(self):
@@ -275,7 +373,8 @@ class OFNGeneticAlgorithm:
         P, G   = self.cfg.pop_size, self.cfg.n_genes
         raw    = self.rng.uniform(lo, hi, size=(P, G, 4))
         raw.sort(axis=-1)
-        self.population   = raw
+        dirs = self.rng.choice(np.array([-1.0, 1.0]), size=(P, G, 1))
+        self.population   = np.concatenate([raw, dirs], axis=-1)
         self.fitness_vals = fitness_batch(self.population, self.target)
         self.stats        = GAStats()
         self._update_stats(0, 0.0)
@@ -358,9 +457,9 @@ class OFNGeneticAlgorithm:
         return individual_to_ofns(self.stats.best_individual, n=n)
 
     def best_as_params(self) -> np.ndarray:
-        """Zwraca parametry (n_genes, 4) najlepszego osobnika."""
+        """Zwraca parametry (n_genes, 5) najlepszego osobnika."""
         if self.stats.best_individual.size == 0:
-            return np.zeros((self.cfg.n_genes, 4))
+            return np.zeros((self.cfg.n_genes, 5))
         return self.stats.best_individual
 
     def get_fitness_matrix(self) -> np.ndarray:

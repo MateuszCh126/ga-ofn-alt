@@ -35,17 +35,17 @@ def triangular_left(a: float, b: float, c: float, n: int = 512) -> OFN:
     Trójkątny OFN skierowany w lewo (←): wierzchołek w b.
 
     W OFN kierunek ← oznacza, że x_up jest MALEJĄCE (od c do b),
-    a x_down kontynuuje malejąco (od b do a).
-    Interpretacja: OFN "biegnie" z prawej strony w lewo.
+    a drugie ramię jest odwróceniem ramienia "up" z wersji →:
+    x_down rośnie od a do b.
 
         x_up  : c → b   (y: 0→1, wartości x maleją)
-        x_down: b → a   (y: 0→1, wartości x maleją)
+        x_down: a → b   (y: 0→1, wartości x rosną)
     """
     if not (a <= b <= c):
         raise ValueError(f"Wymagane a≤b≤c, podano a={a}, b={b}, c={c}")
     y = np.linspace(0.0, 1.0, n)
     x_up   = c - y * (c - b)   # malejące: c..b  → direction = -1 (←)
-    x_down = b - y * (b - a)   # malejące: b..a
+    x_down = a + y * (b - a)   # rosnące:  a..b
     return OFN(x_up, x_down, n)
 
 
@@ -64,6 +64,24 @@ def trapezoidal(a: float, b: float, c: float, d: float, n: int = 512) -> OFN:
     y = np.linspace(0.0, 1.0, n)
     x_up = a + y * (b - a)
     x_down = c + (1.0 - y) * (d - c)
+    return OFN(x_up, x_down, n)
+
+
+def trapezoidal_left(a: float, b: float, c: float, d: float, n: int = 512) -> OFN:
+    """
+    Trapezowy OFN skierowany w lewo: plateau b..c.
+
+        a <= b <= c <= d
+        x_up  : d -> c   (y: 0->1, malejace)
+        x_down: a -> b   (y: 0->1, rosnace)
+
+    kierunek: <-
+    """
+    if not (a <= b <= c <= d):
+        raise ValueError(f"Wymagane a<=b<=c<=d, podano {a},{b},{c},{d}")
+    y = np.linspace(0.0, 1.0, n)
+    x_up = d + y * (c - d)
+    x_down = a + y * (b - a)
     return OFN(x_up, x_down, n)
 
 

@@ -50,7 +50,7 @@ print(expand.support)    # (2.0, 10.0)  — szerszy!
 
 # OFN z kompensacją — nośnik maleje:
 compact = A_right + A_left
-print(compact.support)   # (4.0, 8.0)  — węższy!
+print(compact.support)   # (6.0, 6.0)  — silna kompensacja (degeneracja do punktu)
 ```
 
 ## API
@@ -129,6 +129,11 @@ pyofn/
 ├── demo_ofn.py        # przykłady użycia
 └── setup.py
 ```
+
+## Aplikacja GUI (GA Explorer)
+
+W repozytorium jest też aplikacja `tkinter` do optymalizacji OFN algorytmem genetycznym
+(`app.py`, `ga_core.py`). Opis użycia i parametrów: [README ga.md](README%20ga.md).
 
 ## Teoria
 

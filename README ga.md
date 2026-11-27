@@ -1,119 +1,91 @@
 # OFN Genetic Algorithm Explorer
 
-Desktopowa aplikacja łącząca **Algorytm Genetyczny** ze **Skierowanymi Liczbami Rozmytymi** (OFN).
+Desktopowa aplikacja do optymalizacji **trapezoidalnych OFN** (Skierowanych Liczb Rozmytych)
+algorytmem genetycznym, z podglądem ewolucji na żywo.
 
 ## Wymagania
 
 ```bash
 pip install numpy matplotlib
 # Linux: sudo apt-get install python3-tk
-# Windows/macOS: tkinter wbudowany w Python
+# Windows/macOS: tkinter zwykle jest wbudowany w Python
 ```
 
 ## Uruchomienie
 
 ```bash
 python run.py
-# lub bezpośrednio:
+# albo:
 python app.py
 ```
 
-## Jak używać
+## Co robi aplikacja
 
-### Panel lewy — konfiguracja
+- Buduje populację chromosomów OFN i ewoluuje je w kierunku zadanego celu.
+- Cel to trapezoid OFN z parametrami `a,b,c,d` oraz kierunkiem (`->` / `<-`).
+- Fitness to analityczna odległość Hamminga liczona bez dyskretyzacji po osi `y`.
+- GUI pokazuje postęp dopasowania, najlepszy osobnik oraz heatmapę całej populacji.
 
-| Sekcja | Parametr | Opis |
-|---|---|---|
-| **Target OFN** | a, b, c | Trójkąt OFN który GA ma odtworzyć |
-| | Zastosuj nowy cel | Hot-swap celu w trakcie ewolucji! |
-| **Chromosom** | Liczba genów | Ile OFN tworzy jeden osobnik |
-| | Zakres min/max | Dziedzina wartości x dla OFN |
-| **Populacja** | Rozmiar | Liczba osobników |
-| | Liczba pokoleń | Ile iteracji GA |
-| **Operatory GA** | Mut. rate | Prawdopodobieństwo mutacji genu |
-| | Mut. sigma | Odchylenie std szumu mutacji |
-| | Cross. rate | Prawdopodobieństwo krzyżowania pary |
-| | Turniej k | Rozmiar turnieju selekcji |
-| | Elityzm n | Ilu najlepszych przeżywa bez zmian |
-| **Wyświetlanie** | Odśwież co N | Co ile generacji odświeżać wykresy |
+## Reprezentacja danych
 
-### Panel prawy — wykresy
+- Gen: `[a, b, c, d, dir]`
+- Chromosom: `(n_genes, 5)`
+- Populacja: `(pop_size, n_genes, 5)`
+- `dir`: `+1` (kierunek w prawo), `-1` (kierunek w lewo)
 
-1. **Historia Fitness** — best (zielony) i mean (żółty) przez generacje
-2. **Geny najlepszego osobnika** — wszystkie OFN chromosomu, każdy innym kolorem
-3. **Cel vs Najlepszy** — porównanie targetu z uśrednionymi genami najlepszego
+Parametry `a,b,c,d` są po mutacji sortowane (`a <= b <= c <= d`), a kierunek może
+zmieniać znak niezależnie.
 
-### Pasek statusu
+## Panel sterowania (lewy)
 
-```
-GEN: 127/300  |  BEST: 0.00234  |  MEAN: 0.14521  |  DIV: 0.823  |  SPEED: 847 gen/s
-```
-- **BEST** — odległość Hamminga najlepszego od celu (cel: 0)
-- **DIV** — różnorodność populacji (śr. odch. std parametrów)
-- **SPEED** — generacje na sekundę
+- `Chromosom`: liczba genów i zakres wartości.
+- `Populacja`: liczba osobników i pokoleń.
+- `Operatory GA`: mutacja, krzyżowanie, turniej, elityzm.
+- `Target OFN (trapezoid)`: suwaki `a,b,c,d` + wybór kierunku.
+- `Zastosuj nowy cel`: hot-swap celu w trakcie działania.
 
-## Architektura techniczna
+## Wykresy (prawy)
 
-### Optymalizacje wydajności
+- `Historia Fitness`: best/mean w funkcji generacji.
+- `Geny najlepszego osobnika`: wszystkie OFN najlepszego chromosomu.
+- `Cel vs Najlepszy gen`: porównanie targetu i najlepszego genu.
+- `Przebieg ewolucji`: heatmapa rankingu fitness dla każdej generacji + profil wybranej generacji.
 
-```
-Populacja:  tensor NumPy (P, G, 3) — P osobników, G genów, [a,b,c] params
-             ↓
-Fitness:    ANALITYCZNY Hamming — całka ∫₀¹|αy+β|dy bez dyskretyzacji
-             → O(P·G) operacji numpy, zero pętli Python
-             ↓
-Selekcja:   wektoryzowany turniej — rng.integers + argmin po macierzy
-             ↓
-Krzyżowanie: np.where na tensorze (half, G, 3) — jedno wywołanie
-             ↓
-Mutacja:    maska boolowska + noise — broadcasting NumPy
-             ↓
-Elityzm:    argpartition — O(P) zamiast O(P·log P) sortowania
-```
+## Wielowątkowość
 
-### Wielowątkowość
+- Wątek worker: liczy kolejne generacje i wrzuca snapshoty do kolejki.
+- Wątek GUI (Tkinter): cyklicznie odbiera dane z kolejki (`_poll`) i aktualizuje wykresy.
+- Finalizacja runu odbywa się po stronie GUI (bez wywołań Tkinter z workera).
 
-```
-Wątek GA ──────────────────────────────────────────────────────────►
-           step() → step() → step() → queue.put(stats)
-
-Wątek GUI (tkinter) ──────────────────────────────────────────────►
-           root.after(40ms, poll_queue) → update_plots()
-```
-
-Kolejka ograniczona do 200 elementów — GUI nie blokuje GA przy wolnym rysowaniu.
-
-### Wydajność (benchmark)
-
-| pop_size | n_genes | gen/s |
-|---|---|---|
-| 100 | 10 | ~5000 |
-| 500 | 20 | ~800 |
-| 1000 | 50 | ~200 |
-
-## Pliki
-
-```
-ofn_ga/
-├── ga_core.py   — silnik GA (numpy, bez GUI)
-├── app.py       — GUI tkinter + matplotlib
-└── run.py       — launcher z weryfikacją zależności
-```
-
-## Integracja z pyofn
-
-`ga_core.py` nie zależy od `pyofn` — używa własnej wektoryzowanej
-reprezentacji parametryczną `(a,b,c)`.
-Aby wyeksportować wynik do pyofn:
+## API eksportu z `ga_core.py`
 
 ```python
 from ga_core import OFNGeneticAlgorithm, GAConfig
-from pyofn import triangular
 
-cfg = GAConfig(n_genes=10, pop_size=200, n_generations=500)
-ga  = OFNGeneticAlgorithm(cfg)
-ga.run()
+cfg = GAConfig(
+    n_genes=10,
+    pop_size=200,
+    n_generations=300,
+    target_a=2.0,
+    target_b=4.0,
+    target_c=6.0,
+    target_d=8.0,
+    target_direction=1,  # 1 = ->, -1 = <-
+)
 
-best_params = ga.best_as_ofn_params()   # (n_genes, 3)
-ofns = [triangular(a, b, c) for a, b, c in best_params]
+ga = OFNGeneticAlgorithm(cfg)
+stats = ga.run()
+
+best_params = ga.best_as_params()   # (n_genes, 5) => [a,b,c,d,dir]
+best_ofns = ga.best_as_ofns(n=256)  # lista pyofn.OFN
+print(stats.best_fitness)
+```
+
+## Pliki
+
+```text
+ga_core.py   # silnik GA (wektoryzowany NumPy)
+app.py       # GUI tkinter + matplotlib
+run.py       # launcher + check zależności
+pyofn/       # biblioteka OFN
 ```
